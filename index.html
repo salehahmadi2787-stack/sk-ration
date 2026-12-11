@@ -1333,7 +1333,9 @@
             <div style="font-size:11px;color:#a7f3d0;">تأیید اولیه درخواست‌ها، بررسی کد پیگیری واریز و فعال‌سازی دسترسی سامانه</div>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="sk-admin-cloud-badge" style="font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(251,191,36,0.2);color:#fde68a;">💾 حالت محلی</span>
+          <button type="button" id="btn-admin-cloud-sync" class="sk-admin-btn sky">🔄 بروزرسانی از گوگل شیت</button>
           <button type="button" class="sk-admin-btn emerald" data-admin-section="requests">📋 درخواست‌ها و کاربران</button>
           <button type="button" class="sk-admin-btn slate" data-admin-section="settings">⚙️ تنظیمات پرداخت و مدیر</button>
           <button type="button" id="btn-close-admin-modal" style="background:rgba(255,255,255,0.12);color:#ffffff;border:none;width:32px;height:32px;border-radius:10px;font-size:16px;font-weight:900;cursor:pointer;">✕</button>
@@ -14006,8 +14008,103 @@ const SKProSuite = (() => {
 
   <script id="sk-portal-auth-script">
     const SKPortalAuth = (() => {
+      // 👇 لینک وب‌اپ Google Apps Script (نسخه دام) را پس از Deploy در گوگل شیت، اینجا داخل گیومه قرار دهید:
+      const GOOGLE_SCRIPT_URL = '';
+
       const DB_KEY = 'sk_ration_portal_db_v2';
       const SESSION_KEY = 'sk_ration_portal_session_v1';
+      const ADMIN_PASS_KEY = 'sk_ration_portal_admp_v1';
+      let adminSessionPass = '';
+
+      function isCloudEnabled() {
+        return typeof GOOGLE_SCRIPT_URL === 'string' && GOOGLE_SCRIPT_URL.trim().startsWith('https://script.google.com/');
+      }
+
+      async function callCloudApi(payload) {
+        if (!isCloudEnabled()) return null;
+        const res = await fetch(GOOGLE_SCRIPT_URL.trim(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('خطای ارتباط با سرور گوگل شیت (' + res.status + ')');
+        return await res.json();
+      }
+
+      function saveAdminPass(p) {
+        adminSessionPass = p || '';
+        try {
+          if (adminSessionPass) sessionStorage.setItem(ADMIN_PASS_KEY, adminSessionPass);
+          else sessionStorage.removeItem(ADMIN_PASS_KEY);
+        } catch (e) {}
+      }
+
+      function loadAdminPass() {
+        try { adminSessionPass = sessionStorage.getItem(ADMIN_PASS_KEY) || ''; } catch (e) {}
+      }
+
+      function getAdminPass() {
+        if (adminSessionPass) return adminSessionPass;
+        const adm = db && db.users ? db.users.find(u => u.role === 'admin') : null;
+        return adm ? adm.password : 'admin1234';
+      }
+
+      function applyCloudSettings(settings) {
+        if (!settings || !db) return;
+        db.settings = Object.assign({}, db.settings, settings);
+        if (settings.plans) db.settings.plans = settings.plans;
+        saveDb();
+        populatePlanSelects();
+      }
+
+      async function fetchCloudPublicConfig() {
+        if (!isCloudEnabled()) return;
+        try {
+          const res = await callCloudApi({ action: 'public_config' });
+          if (res && res.ok && res.settings) applyCloudSettings(res.settings);
+        } catch (e) {}
+      }
+
+      async function syncAdminFromCloud(showMsg = false) {
+        updateCloudBadge();
+        if (!isCloudEnabled()) {
+          if (showMsg) notify('ℹ️ لینک گوگل شیت (GOOGLE_SCRIPT_URL) در فایل تنظیم نشده است.');
+          return;
+        }
+        if (!currentSession || currentSession.role !== 'admin') return;
+        try {
+          if (showMsg) notify('⏳ در حال دریافت لیست درخواست‌ها از گوگل شیت...');
+          const res = await callCloudApi({ action: 'admin_list', adminPass: getAdminPass() });
+          if (res && res.ok) {
+            const adm = db.users.find(u => u.role === 'admin') || defaultDb().users[0];
+            if (res.adminPhone) adm.phone = res.adminPhone;
+            db.users = [adm, ...(Array.isArray(res.users) ? res.users : [])];
+            if (res.settings) applyCloudSettings(res.settings);
+            saveDb();
+            renderAdminDashboard();
+            fillAdminSettingsForm();
+            if (showMsg) notify(`☁️ لیست کاربران از گوگل شیت بروزرسانی شد (${(res.users || []).length} کاربر).`);
+          } else if (res && res.error) {
+            if (showMsg) notify('⚠️ ' + res.error);
+          }
+        } catch (e) {
+          if (showMsg) notify('⚠️ خطا در اتصال به گوگل شیت.');
+        }
+      }
+
+      function updateCloudBadge() {
+        const b = document.getElementById('sk-admin-cloud-badge');
+        if (!b) return;
+        if (isCloudEnabled()) {
+          b.style.background = 'rgba(16,185,129,0.22)';
+          b.style.color = '#a7f3d0';
+          b.textContent = '☁️ متصل به گوگل شیت (آنلاین)';
+        } else {
+          b.style.background = 'rgba(251,191,36,0.2)';
+          b.style.color = '#fde68a';
+          b.textContent = '💾 حالت محلی (لینک تنظیم نشده)';
+        }
+      }
 
       const STATUS_META = {
         pending_approval: { label: 'در انتظار تأیید مدیر', step: 1 },
@@ -14247,6 +14344,7 @@ const SKProSuite = (() => {
 
       function logout() {
         currentSession = null;
+        saveAdminPass('');
         safeRemove(SESSION_KEY);
         closeAdminModal();
         const gate = document.getElementById('sk-auth-gate');
@@ -14261,11 +14359,29 @@ const SKProSuite = (() => {
       }
 
       // ===== Tracking & Payment Submission =====
-      function renderTrackResult(phoneRaw) {
+      async function renderTrackResult(phoneRaw, prefetchedUser = null) {
         const container = document.getElementById('sk-track-result');
         if (!container) return;
         const phone = normalizePhone(phoneRaw);
-        const user = db.users.find(u => normalizePhone(u.phone) === phone);
+        let user = prefetchedUser;
+        if (!user && isCloudEnabled()) {
+          container.innerHTML = `<div class="sk-portal-alert info">⏳ در حال استعلام وضعیت از سرور گوگل شیت...</div>`;
+          try {
+            const res = await callCloudApi({ action: 'status', phone });
+            if (res && res.settings) applyCloudSettings(res.settings);
+            if (!res || !res.ok || !res.user) {
+              container.innerHTML = `<div class="sk-portal-alert error">${esc((res && res.error) || ('درخواستی با شماره ' + phone + ' یافت نشد.'))}</div>`;
+              return;
+            }
+            user = res.user;
+          } catch (e) {
+            container.innerHTML = `<div class="sk-portal-alert error">خطا در اتصال به سرور گوگل شیت. اتصال اینترنت را بررسی کنید.</div>`;
+            return;
+          }
+        }
+        if (!user) {
+          user = db.users.find(u => normalizePhone(u.phone) === phone);
+        }
         if (!user) {
           container.innerHTML = `<div class="sk-portal-alert error">درخواستی با شماره <strong>${esc(phone)}</strong> یافت نشد. لطفاً ابتدا از تب «درخواست عضویت» ثبت‌نام کنید.</div>`;
           return;
@@ -14383,7 +14499,7 @@ const SKProSuite = (() => {
           document.getElementById('sk-login-pass')?.focus();
         });
 
-        document.getElementById('sk-submit-payment-form')?.addEventListener('submit', (e) => {
+        document.getElementById('sk-submit-payment-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           const uid = e.currentTarget.getAttribute('data-uid');
           const trackingCode = normalizePhone(document.getElementById('pay-tracking-code').value);
@@ -14392,6 +14508,22 @@ const SKProSuite = (() => {
           if (!trackingCode || cardLast4.length < 4) {
             showPortalFeedback('error', 'لطفاً شماره پیگیری معتبر و ۴ رقم آخر کارت واریزی را وارد کنید.');
             return;
+          }
+          if (isCloudEnabled()) {
+            showPortalFeedback('info', '⏳ در حال ثبت اطلاعات پرداخت در سرور...');
+            try {
+              const res = await callCloudApi({ action: 'submit_payment', phone: user.phone, trackingCode, cardLast4, note });
+              if (!res || !res.ok) {
+                showPortalFeedback('error', (res && res.error) || 'خطا در ثبت رسید پرداخت.');
+                return;
+              }
+              showPortalFeedback('success', 'رسید پرداخت شما با موفقیت ثبت شد و برای تأیید نهایی به پنل مدیر ارسال گردید.');
+              renderTrackResult(user.phone, res.user || null);
+              return;
+            } catch (err) {
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              return;
+            }
           }
           const target = db.users.find(u => u.id === uid);
           if (!target) return;
@@ -14416,8 +14548,10 @@ const SKProSuite = (() => {
         const modal = document.getElementById('sk-admin-modal');
         if (modal) modal.classList.remove('hidden');
         switchAdminSection('requests');
+        updateCloudBadge();
         renderAdminDashboard();
         fillAdminSettingsForm();
+        if (isCloudEnabled()) syncAdminFromCloud(false);
       }
 
       function closeAdminModal() {
@@ -14575,7 +14709,22 @@ const SKProSuite = (() => {
         });
       }
 
-      function handleAdminAction(act, uid) {
+      async function handleAdminAction(act, uid) {
+        if (isCloudEnabled()) {
+          try {
+            const res = await callCloudApi({ action: 'admin_action', adminPass: getAdminPass(), act, uid });
+            if (!res || !res.ok) {
+              notify('⚠️ ' + ((res && res.error) || 'خطا در ثبت عملیات در گوگل شیت.'));
+              return;
+            }
+            await syncAdminFromCloud(false);
+            notify('✅ عملیات با موفقیت در گوگل شیت ذخیره شد.');
+            return;
+          } catch (e) {
+            notify('⚠️ خطا در اتصال به گوگل شیت.');
+            return;
+          }
+        }
         const idx = db.users.findIndex(u => u.id === uid);
         if (idx === -1) return;
         const u = db.users[idx];
@@ -14624,10 +14773,38 @@ const SKProSuite = (() => {
         document.getElementById('link-goto-track')?.addEventListener('click', () => switchPortalTab('track'));
 
         // Login form
-        document.getElementById('sk-portal-login-form')?.addEventListener('submit', (e) => {
+        document.getElementById('sk-portal-login-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           const phone = normalizePhone(document.getElementById('sk-login-id').value);
           const pass = document.getElementById('sk-login-pass').value;
+          if (isCloudEnabled()) {
+            showPortalFeedback('info', '⏳ در حال بررسی اطلاعات ورود...');
+            try {
+              const res = await callCloudApi({ action: 'login', phone, password: pass });
+              if (!res || !res.ok || !res.user) {
+                showPortalFeedback('error', (res && res.error) || 'شماره موبایل یا رمز عبور اشتباه است.');
+                return;
+              }
+              if (res.settings) applyCloudSettings(res.settings);
+              const u = res.user;
+              if (u.role !== 'admin' && u.status !== 'active') {
+                const meta = STATUS_META[u.status] || { label: u.status };
+                showPortalFeedback('warn', `حساب شما هنوز فعال نشده است (وضعیت فعلی: <strong>${esc(meta.label)}</strong>). برای پیگیری یا ثبت پرداخت به تب «پیگیری و پرداخت» بروید.`);
+                const tInp = document.getElementById('sk-track-phone');
+                if (tInp) tInp.value = u.phone;
+                return;
+              }
+              if (u.role === 'admin') {
+                saveAdminPass(pass);
+              }
+              enterApp(u);
+              if (u.role === 'admin') syncAdminFromCloud(false);
+              return;
+            } catch (err) {
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              return;
+            }
+          }
           const user = db.users.find(u => normalizePhone(u.phone) === phone || (u.role === 'admin' && phone.toLowerCase() === 'admin'));
           if (!user || user.password !== pass) {
             showPortalFeedback('error', 'شماره موبایل یا رمز عبور اشتباه است.');
@@ -14640,12 +14817,14 @@ const SKProSuite = (() => {
             if (tInp) tInp.value = user.phone;
             return;
           }
+          if (user.role === 'admin') saveAdminPass(pass);
           enterApp(user);
         });
 
         // Request access form
-        document.getElementById('sk-portal-request-form')?.addEventListener('submit', (e) => {
+        document.getElementById('sk-portal-request-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
+          const formEl = e.currentTarget;
           const fullName = document.getElementById('sk-req-name').value.trim();
           const phone = normalizePhone(document.getElementById('sk-req-phone').value);
           const farmName = document.getElementById('sk-req-farm').value.trim();
@@ -14656,6 +14835,27 @@ const SKProSuite = (() => {
           if (!fullName || phone.length < 10) {
             showPortalFeedback('error', 'لطفاً نام و شماره موبایل معتبر وارد کنید.');
             return;
+          }
+          if (isCloudEnabled()) {
+            showPortalFeedback('info', '⏳ در حال ارسال درخواست عضویت به سرور...');
+            try {
+              const res = await callCloudApi({ action: 'register', fullName, phone, farmName, planId, password, note });
+              if (!res || !res.ok) {
+                showPortalFeedback('warn', (res && res.error) || 'خطا در ثبت درخواست.');
+                return;
+              }
+              if (res.settings) applyCloudSettings(res.settings);
+              formEl.reset();
+              switchPortalTab('track');
+              const trackInp = document.getElementById('sk-track-phone');
+              if (trackInp) trackInp.value = phone;
+              renderTrackResult(phone, res.user || null);
+              showPortalFeedback('success', 'درخواست عضویت شما ثبت شد! پس از تأیید مدیر، بخش پرداخت برای شما باز می‌شود.');
+              return;
+            } catch (err) {
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              return;
+            }
           }
           if (db.users.some(u => normalizePhone(u.phone) === phone)) {
             showPortalFeedback('warn', 'با این شماره موبایل قبلاً درخواست ثبت شده است. از تب «پیگیری و پرداخت» وضعیت خود را بررسی کنید.');
@@ -14698,6 +14898,7 @@ const SKProSuite = (() => {
         document.getElementById('auth-admin-link')?.addEventListener('click', openAdminModal);
         document.getElementById('sk-admin-floating-badge')?.addEventListener('click', openAdminModal);
         document.getElementById('btn-close-admin-modal')?.addEventListener('click', closeAdminModal);
+        document.getElementById('btn-admin-cloud-sync')?.addEventListener('click', () => syncAdminFromCloud(true));
         document.getElementById('sk-admin-modal')?.addEventListener('click', (e) => {
           if (e.target.id === 'sk-admin-modal') closeAdminModal();
         });
@@ -14712,7 +14913,7 @@ const SKProSuite = (() => {
         const addForm = document.getElementById('sk-admin-add-user-form');
         document.getElementById('btn-admin-toggle-add')?.addEventListener('click', () => addForm?.classList.toggle('hidden'));
         document.getElementById('btn-cancel-add-user')?.addEventListener('click', () => addForm?.classList.add('hidden'));
-        addForm?.addEventListener('submit', (e) => {
+        addForm?.addEventListener('submit', async (e) => {
           e.preventDefault();
           const fullName = document.getElementById('adm-new-name').value.trim();
           const phone = normalizePhone(document.getElementById('adm-new-phone').value);
@@ -14720,6 +14921,17 @@ const SKProSuite = (() => {
           const password = document.getElementById('adm-new-pass').value;
           const planId = document.getElementById('adm-new-plan').value || 'm1';
           if (!fullName || !phone || !password) return;
+          if (isCloudEnabled()) {
+            try {
+              const res = await callCloudApi({ action: 'admin_add_user', adminPass: getAdminPass(), fullName, phone, farmName, password, planId });
+              if (!res || !res.ok) { notify('⚠️ ' + ((res && res.error) || 'خطا در افزودن کاربر.')); return; }
+              addForm.reset();
+              addForm.classList.add('hidden');
+              await syncAdminFromCloud(false);
+              notify(`✅ کاربر ${fullName} در گوگل شیت ایجاد و فعال شد.`);
+              return;
+            } catch (err) { notify('⚠️ خطا در اتصال به گوگل شیت.'); return; }
+          }
           if (db.users.some(u => normalizePhone(u.phone) === phone)) {
             notify('⚠️ کاربری با این شماره موبایل از قبل وجود دارد.');
             return;
@@ -14748,26 +14960,59 @@ const SKProSuite = (() => {
         });
 
         // Payment & plan settings
-        document.getElementById('sk-admin-payment-settings-form')?.addEventListener('submit', (e) => {
+        document.getElementById('sk-admin-payment-settings-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          db.settings.cardNumber = document.getElementById('set-card-num').value.trim();
-          db.settings.sheba = document.getElementById('set-sheba').value.trim();
-          db.settings.cardHolder = document.getElementById('set-card-holder').value.trim();
-          db.settings.plans.m1.price = Number(document.getElementById('set-price-m1').value) || 490000;
-          db.settings.plans.m3.price = Number(document.getElementById('set-price-m3').value) || 1290000;
-          db.settings.plans.m12.price = Number(document.getElementById('set-price-m12').value) || 4200000;
+          const cardNumber = document.getElementById('set-card-num').value.trim();
+          const sheba = document.getElementById('set-sheba').value.trim();
+          const cardHolder = document.getElementById('set-card-holder').value.trim();
+          const price_m1 = Number(document.getElementById('set-price-m1').value) || 490000;
+          const price_m3 = Number(document.getElementById('set-price-m3').value) || 1290000;
+          const price_m12 = Number(document.getElementById('set-price-m12').value) || 4200000;
+          if (isCloudEnabled()) {
+            try {
+              const res = await callCloudApi({
+                action: 'admin_save_settings', adminPass: getAdminPass(),
+                cardNumber, sheba, cardHolder, price_m1, price_m3, price_m12
+              });
+              if (!res || !res.ok) { notify('⚠️ ' + ((res && res.error) || 'خطا در ذخیره تنظیمات.')); return; }
+              if (res.settings) applyCloudSettings(res.settings);
+              notify('☁️ اطلاعات حساب بانکی و تعرفه اشتراک‌ها در گوگل شیت ذخیره شد.');
+              return;
+            } catch (err) { notify('⚠️ خطا در اتصال به گوگل شیت.'); return; }
+          }
+          db.settings.cardNumber = cardNumber;
+          db.settings.sheba = sheba;
+          db.settings.cardHolder = cardHolder;
+          db.settings.plans.m1.price = price_m1;
+          db.settings.plans.m3.price = price_m3;
+          db.settings.plans.m12.price = price_m12;
           saveDb();
           populatePlanSelects();
           notify('💾 اطلاعات حساب بانکی و تعرفه اشتراک‌ها ذخیره شد.');
         });
 
         // Admin credentials update
-        document.getElementById('sk-admin-pass-form')?.addEventListener('submit', (e) => {
+        document.getElementById('sk-admin-pass-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
+          const newPhone = normalizePhone(document.getElementById('set-admin-phone').value);
+          const newPass = document.getElementById('set-admin-pass').value;
+          if (isCloudEnabled()) {
+            try {
+              const res = await callCloudApi({ action: 'admin_save_creds', adminPass: getAdminPass(), newPhone, newPassword: newPass });
+              if (!res || !res.ok) { notify('⚠️ ' + ((res && res.error) || 'خطا در ذخیره رمز جدید.')); return; }
+              saveAdminPass(newPass);
+              const adm = db.users.find(u => u.role === 'admin');
+              if (adm) { adm.phone = newPhone || adm.phone; adm.password = newPass; saveDb(); }
+              document.getElementById('set-admin-pass').value = '';
+              notify('🔐 اطلاعات ورود مدیر در گوگل شیت به‌روزرسانی شد.');
+              return;
+            } catch (err) { notify('⚠️ خطا در اتصال به گوگل شیت.'); return; }
+          }
           const adm = db.users.find(u => u.role === 'admin');
           if (!adm) return;
-          adm.phone = normalizePhone(document.getElementById('set-admin-phone').value) || adm.phone;
-          adm.password = document.getElementById('set-admin-pass').value;
+          adm.phone = newPhone || adm.phone;
+          adm.password = newPass;
+          saveAdminPass(newPass);
           saveDb();
           document.getElementById('set-admin-pass').value = '';
           notify('🔐 اطلاعات ورود مدیر به‌روزرسانی شد.');
@@ -14813,20 +15058,23 @@ const SKProSuite = (() => {
       }
 
       function init() {
+        loadAdminPass();
         loadDb();
         populatePlanSelects();
         bindEvents();
 
         const savedSession = safeRead(SESSION_KEY);
         if (savedSession && savedSession.id) {
-          const matched = db.users.find(u => u.id === savedSession.id && (u.role === 'admin' || u.status === 'active'));
+          const matched = db.users.find(u => u.id === savedSession.id && (u.role === 'admin' || u.status === 'active')) || (isCloudEnabled() && savedSession.role === 'user' ? savedSession : null);
           if (matched) {
             enterApp(matched);
+            if (matched.role === 'admin' && isCloudEnabled()) syncAdminFromCloud(false);
             return;
           }
         }
         document.body.classList.add('sk-auth-locked');
         document.getElementById('sk-auth-gate')?.classList.remove('hidden');
+        fetchCloudPublicConfig();
       }
 
       return { init, openAdminModal, logout };
