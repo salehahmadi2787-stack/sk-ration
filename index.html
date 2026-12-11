@@ -14024,11 +14024,24 @@ const SKProSuite = (() => {
         if (!isCloudEnabled()) return null;
         const res = await fetch(GOOGLE_SCRIPT_URL.trim(), {
           method: 'POST',
+          redirect: 'follow',
+          credentials: 'omit',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error('خطای ارتباط با سرور گوگل شیت (' + res.status + ')');
-        return await res.json();
+        const text = await res.text();
+        if (!res.ok) throw new Error('کد خطای سرور گوگل: ' + res.status);
+        try {
+          return JSON.parse(text);
+        } catch (parseErr) {
+          if (/ServiceLogin|accounts\.google\.com/i.test(text)) {
+            throw new Error('دسترسی وب‌اپ روی Anyone نیست (درخواست ورود گوگل برگرداند).');
+          }
+          if (/Script function not found/i.test(text)) {
+            throw new Error('نسخه جدید (New version) در Apps Script دیپلوی نشده است.');
+          }
+          throw new Error('پاسخ غیرمنتظره از گوگل شیت دریافت شد.');
+        }
       }
 
       function saveAdminPass(p) {
@@ -14088,7 +14101,7 @@ const SKProSuite = (() => {
             if (showMsg) notify('⚠️ ' + res.error);
           }
         } catch (e) {
-          if (showMsg) notify('⚠️ خطا در اتصال به گوگل شیت.');
+          if (showMsg) notify('⚠️ خطا در اتصال به گوگل شیت: ' + (e && e.message ? e.message : ''));
         }
       }
 
@@ -14375,7 +14388,7 @@ const SKProSuite = (() => {
             }
             user = res.user;
           } catch (e) {
-            container.innerHTML = `<div class="sk-portal-alert error">خطا در اتصال به سرور گوگل شیت. اتصال اینترنت را بررسی کنید.</div>`;
+            container.innerHTML = `<div class="sk-portal-alert error">خطا در اتصال به سرور گوگل شیت: ${esc(e && e.message ? e.message : 'اتصال اینترنت/فیلترشکن را بررسی کنید')}</div>`;
             return;
           }
         }
@@ -14521,7 +14534,7 @@ const SKProSuite = (() => {
               renderTrackResult(user.phone, res.user || null);
               return;
             } catch (err) {
-              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت: ' + esc(err && err.message ? err.message : 'اتصال شبکه/فیلترشکن را بررسی کنید'));
               return;
             }
           }
@@ -14801,7 +14814,7 @@ const SKProSuite = (() => {
               if (u.role === 'admin') syncAdminFromCloud(false);
               return;
             } catch (err) {
-              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت: ' + esc(err && err.message ? err.message : 'اتصال شبکه/فیلترشکن را بررسی کنید'));
               return;
             }
           }
@@ -14853,7 +14866,7 @@ const SKProSuite = (() => {
               showPortalFeedback('success', 'درخواست عضویت شما ثبت شد! پس از تأیید مدیر، بخش پرداخت برای شما باز می‌شود.');
               return;
             } catch (err) {
-              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت.');
+              showPortalFeedback('error', 'خطا در اتصال به سرور گوگل شیت: ' + esc(err && err.message ? err.message : 'اتصال شبکه/فیلترشکن را بررسی کنید'));
               return;
             }
           }
